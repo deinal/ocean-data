@@ -55,6 +55,50 @@ python regrid_ifs.py                          # ifs_analysis_forecasts.zarr
 ```
 `regrid_ifs.py` has hardcoded `OUT_PATH`/`MASK_PATH`. Swap the commented lines to produce `ifs_forecasts.zarr` on `global_mask_1_4.zarr`.
 
+### 5. Forecast evaluation v2 (ECMWF ENS forcing, GLO12 nowcast inits, 2024)
+
+All three stores use `init_time` = the 2024 Tuesdays (2024-01-02 … 2024-12-24) and dims `(lead_time, init_time, [depth,] latitude, longitude)`, float32.
+Leads go from -1 to 14 days, so they support both 10-day and 14-day rollouts.
+This matches the OceanBench GLO12 forecasts: the initial state is Tuesday and the first forecast day is Wednesday (lead 1).
+
+#### ECMWF IFS ENS forcing
+
+`ecmwf_ens_forecasts.zarr` holds the 51-member ensemble mean and `ecmwf_ens_ctrl_forecasts.zarr` holds the control (member 0).
+Both come from the [dynamical.org](https://dynamical.org) archive of ECMWF IFS ENS 15-day 0.25° forecasts (00Z runs, CC-BY-4.0).
+Each lead is the daily mean over the calendar day `init_time + lead`:
+
+| lead | source |
+|---|---|
+| -1 | Monday 00Z run, day 0 (0–24 h) |
+| 0 | Tuesday 00Z run, day 0 (0–24 h) |
+| 1..14 | Tuesday 00Z run, days 1..14 (24–360 h) |
+
+- **Instantaneous variables** (`sotemair`, `sod2m`, `sowinu10`, `sowinv10`, `somslpre`): the mean of the steps inside the day. Steps are 3-hourly up to day 6 and 6-hourly after that.
+- **Radiation and precipitation** (`sosudosw`, `sosudolw`, `sowaprec`): stored as averages over the preceding step, so the daily mean uses the steps ending in (day start, day end].
+- **Units:** temperatures are converted from °C to K, so units match ERA5 (K, W m-2, kg m-2 s-1, Pa, m s-1).
+- **Regridding:** the same steps as `regrid_era5.py` (lon to -180..180, roll, bilinear interp to `global_analysis_mask_1_4.zarr`, ocean mask).
+- **Environment:** needs zarr v3 + icechunk, so it runs from the `dynamical/` subproject venv inside the Python container.
+- **Output:** written as zarr v2 and appended per init, so an interrupted run resumes.
+```
+python -u dynamical/fetch_ecmwf_forecasts.py --num-workers 16
+```
+
+#### GLO12 nowcasts and analysis targets
+
+`fetch_oceanbench_nowcasts.py` reads the weekly OceanBench GLO12 nowcast stores `glo12_rg_1d-m_nwct_R{Wednesday}.zarr` directly from the bucket.
+Each store holds 7 daily means ending the day before R, so for example R20240103 covers 2023-12-27 … 2024-01-02. The script keeps the last two days (Monday, Tuesday) as the t-1 and t0 initial states.
+Processing matches the old `fetch_oceanbench_inputs.py` + `regrid_global_analysis.py` chain:
+- 6 depths `[0, 47, 92, 222, 318, 541]` m;
+- ice clipped;
+- NaNs inside the nowcast's own ocean mask filled with 0;
+- bilinear interp to 1/4°.
+
+`process_global_analysis.py` combines the nowcasts (leads -1 and 0) with the GLO12 analysis (`global_analysis_data_1_4.zarr`) as the ground truth for leads 1..14.
+```
+python fetch_oceanbench_nowcasts.py           # glo12_nowcasts_2day_1_4.zarr (R dates 2024-01-03 .. 2024-12-25)
+python process_global_analysis.py             # global_analysis_forecasts_v2.zarr (leads -1..14)
+```
+
 ## Baltic data
 
 ### 1. Reanalysis (BAL MY, 1993–2024)
